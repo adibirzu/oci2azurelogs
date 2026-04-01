@@ -17,19 +17,28 @@ Network Trash Folder
 Temporary Items
 .apdisk
 
-# Security keys
-.key
-.crt
-.csr
-.pem
+# Security keys and credentials
+*.key
+*.crt
+*.csr
+*.pem
+*.p12
+*.pfx
+*.wallet
+credentials/
+secrets/
+credentials.json
+local.settings.json
 
 # Local development
 .venv/
 .env
-.env.local
+.env.*
+!.env.example
 .python_packages/
 __pycache__/
 *.pyc
+*.log
 
 # Build artifacts
 oci2azurelogs-function.zip
