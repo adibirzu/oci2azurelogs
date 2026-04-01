@@ -1,0 +1,4 @@
+azure-functions
+azure-eventhub>=5.11.0
+oci>=2.124.0
+requests

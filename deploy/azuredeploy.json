@@ -1,0 +1,203 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Azure region for all resources."
+      }
+    },
+    "functionAppName": {
+      "type": "string",
+      "metadata": {
+        "description": "Name of the Function App (must be globally unique)."
+      }
+    },
+    "storageAccountName": {
+      "type": "string",
+      "defaultValue": "",
+      "minLength": 3,
+      "maxLength": 24,
+      "metadata": {
+        "description": "Optional storage account name. Leave empty to auto-generate."
+      }
+    },
+    "packageUri": {
+      "type": "string",
+      "metadata": {
+        "description": "HTTPS URI to the zip package (SAS URL or GitHub release)."
+      }
+    },
+    "ociStreamOcid": {
+      "type": "string",
+      "metadata": {
+        "description": "OCI Stream OCID to consume messages from."
+      }
+    },
+    "ociMessageEndpoint": {
+      "type": "string",
+      "metadata": {
+        "description": "OCI Streaming message endpoint URL."
+      }
+    },
+    "ociUserOcid": {
+      "type": "string",
+      "metadata": {
+        "description": "OCI User OCID for API signing."
+      }
+    },
+    "ociKeyContent": {
+      "type": "securestring",
+      "metadata": {
+        "description": "OCI API private key (PEM content, single line with \\n)."
+      }
+    },
+    "ociFingerprint": {
+      "type": "string",
+      "metadata": {
+        "description": "OCI API key fingerprint."
+      }
+    },
+    "ociTenancyOcid": {
+      "type": "string",
+      "metadata": {
+        "description": "OCI Tenancy OCID."
+      }
+    },
+    "ociRegion": {
+      "type": "string",
+      "defaultValue": "us-ashburn-1",
+      "metadata": {
+        "description": "OCI region identifier."
+      }
+    },
+    "targetMode": {
+      "type": "string",
+      "defaultValue": "eventhub",
+      "allowedValues": ["eventhub", "sentinel", "both"],
+      "metadata": {
+        "description": "Where to send OCI logs: Event Hub, Sentinel, or both."
+      }
+    },
+    "azureEventhubConnectionString": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Azure Event Hub connection string (required if targetMode includes eventhub)."
+      }
+    },
+    "azureEventhubName": {
+      "type": "string",
+      "defaultValue": "oci-logs",
+      "metadata": {
+        "description": "Azure Event Hub name."
+      }
+    },
+    "azureLogAnalyticsWorkspaceId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Log Analytics Workspace ID (required if targetMode includes sentinel)."
+      }
+    },
+    "azureLogAnalyticsSharedKey": {
+      "type": "securestring",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Log Analytics shared key (required if targetMode includes sentinel)."
+      }
+    },
+    "timerSchedule": {
+      "type": "string",
+      "defaultValue": "0 */1 * * * *",
+      "metadata": {
+        "description": "NCRONTAB expression for the polling timer (default: every minute)."
+      }
+    }
+  },
+  "variables": {
+    "storageName": "[if(empty(parameters('storageAccountName')), concat('st', uniqueString(resourceGroup().id)), parameters('storageAccountName'))]",
+    "hostingPlanName": "[concat(parameters('functionAppName'), '-plan')]",
+    "appInsightsName": "[concat(parameters('functionAppName'), '-ai')]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-01-01",
+      "name": "[variables('storageName')]",
+      "location": "[parameters('location')]",
+      "kind": "StorageV2",
+      "sku": { "name": "Standard_LRS" }
+    },
+    {
+      "type": "Microsoft.Insights/components",
+      "apiVersion": "2020-02-02",
+      "name": "[variables('appInsightsName')]",
+      "location": "[parameters('location')]",
+      "kind": "web",
+      "properties": {
+        "Application_Type": "web"
+      }
+    },
+    {
+      "type": "Microsoft.Web/serverfarms",
+      "apiVersion": "2022-09-01",
+      "name": "[variables('hostingPlanName')]",
+      "location": "[parameters('location')]",
+      "sku": { "name": "Y1", "tier": "Dynamic" },
+      "properties": {
+        "reserved": true
+      }
+    },
+    {
+      "type": "Microsoft.Web/sites",
+      "apiVersion": "2022-09-01",
+      "name": "[parameters('functionAppName')]",
+      "location": "[parameters('location')]",
+      "kind": "functionapp,linux",
+      "dependsOn": [
+        "[resourceId('Microsoft.Web/serverfarms', variables('hostingPlanName'))]",
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]",
+        "[resourceId('Microsoft.Insights/components', variables('appInsightsName'))]"
+      ],
+      "properties": {
+        "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', variables('hostingPlanName'))]",
+        "siteConfig": {
+          "linuxFxVersion": "Python|3.11",
+          "appSettings": [
+            { "name": "FUNCTIONS_WORKER_RUNTIME", "value": "python" },
+            { "name": "FUNCTIONS_EXTENSION_VERSION", "value": "~4" },
+            { "name": "AzureWebJobsStorage", "value": "[concat('DefaultEndpointsProtocol=https;AccountName=', variables('storageName'), ';EndpointSuffix=core.windows.net;AccountKey=', listKeys(resourceId('Microsoft.Storage/storageAccounts', variables('storageName')), '2023-01-01').keys[0].value)]" },
+            { "name": "APPINSIGHTS_INSTRUMENTATIONKEY", "value": "[reference(resourceId('Microsoft.Insights/components', variables('appInsightsName'))).InstrumentationKey]" },
+            { "name": "WEBSITE_RUN_FROM_PACKAGE", "value": "[parameters('packageUri')]" },
+            { "name": "OCI_STREAM_OCID", "value": "[parameters('ociStreamOcid')]" },
+            { "name": "OCI_MESSAGE_ENDPOINT", "value": "[parameters('ociMessageEndpoint')]" },
+            { "name": "OCI_USER_OCID", "value": "[parameters('ociUserOcid')]" },
+            { "name": "OCI_KEY_CONTENT", "value": "[parameters('ociKeyContent')]" },
+            { "name": "OCI_FINGERPRINT", "value": "[parameters('ociFingerprint')]" },
+            { "name": "OCI_TENANCY_OCID", "value": "[parameters('ociTenancyOcid')]" },
+            { "name": "OCI_REGION", "value": "[parameters('ociRegion')]" },
+            { "name": "TARGET_MODE", "value": "[parameters('targetMode')]" },
+            { "name": "AZURE_EVENTHUB_CONNECTION_STRING", "value": "[parameters('azureEventhubConnectionString')]" },
+            { "name": "AZURE_EVENTHUB_NAME", "value": "[parameters('azureEventhubName')]" },
+            { "name": "AZURE_LOG_ANALYTICS_WORKSPACE_ID", "value": "[parameters('azureLogAnalyticsWorkspaceId')]" },
+            { "name": "AZURE_LOG_ANALYTICS_SHARED_KEY", "value": "[parameters('azureLogAnalyticsSharedKey')]" },
+            { "name": "TIMER_SCHEDULE", "value": "[parameters('timerSchedule')]" }
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "functionAppName": {
+      "type": "string",
+      "value": "[parameters('functionAppName')]"
+    },
+    "functionAppUrl": {
+      "type": "string",
+      "value": "[concat('https://', parameters('functionAppName'), '.azurewebsites.net')]"
+    }
+  }
+}

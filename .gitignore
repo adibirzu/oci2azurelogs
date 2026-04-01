@@ -1,0 +1,42 @@
+# General
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+Temporary Items
+.apdisk
+
+# Security keys
+.key
+.crt
+.csr
+.pem
+
+# Local development
+.venv/
+.env
+.env.local
+.python_packages/
+__pycache__/
+*.pyc
+
+# Build artifacts
+oci2azurelogs-function.zip
+oci2azurelogs-stack.zip
+
+# Terraform
+*.tfstate
+*.tfstate.backup
+.terraform/
+.terraform.lock.hcl
