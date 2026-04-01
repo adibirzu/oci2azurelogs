@@ -2,31 +2,107 @@
 
 [![License: UPL](https://img.shields.io/badge/license-UPL-green)](https://img.shields.io/badge/license-UPL-green)
 
-Stream OCI logs from OCI Streaming into Azure Sentinel or Azure Event Hub — using a timer-triggered Azure Function that polls OCI Streaming and forwards enriched records to Azure.
+Stream OCI logs from OCI Streaming into Azure Sentinel or Azure Event Hub — two approaches depending on your use case.
 
 This is a personal project to demonstrate multicloud log integration capabilities, not an Oracle product.
 
-## Overview
+## Choosing Your Approach
 
-This project implements a log-shipping pipeline that consumes telemetry from **OCI Streaming** (Kafka-compatible) and ingests it into **Azure Sentinel** (via Log Analytics Data Collector API) and/or **Azure Event Hub** for downstream processing.
+This project provides **two ingestion paths**. Pick the one that fits your use case:
+
+| | CCF Connector (Sentinel Content Hub) | Azure Function (this repo) |
+|-|--------------------------------------|----------------------------|
+| **Best for** | Sentinel-only ingestion | Event Hub, Sentinel, or both |
+| **Architecture** | Fully SaaS — no compute to manage | Azure Function App (timer-triggered) |
+| **Table schema** | `OCI_LogsV2_CL` — 200+ typed columns, ASIM-aligned | `OCILogs_CL` — raw JSON with `cloudProvider` tag |
+| **Offset tracking** | Managed by Sentinel backend | In-memory (resets on cold start) |
+| **Enrichment** | Fixed KQL transform (150+ field mappings) | Customizable `_enrich()` function |
+| **Multi-stream** | Yes (v3.0.6+), group cursors (v3.0.9+) | Single stream per function instance |
+| **Cost** | Included in Sentinel ingestion | Function App + Storage Account |
+| **Maintenance** | Microsoft-managed | You maintain the code |
+| **Deployment** | One-click Content Hub install | ARM template or script deploy |
+| **Status** | GA (v3.0.3+, Aug 2025) | Active |
+
+### When to use the CCF Connector
+
+- You only need OCI logs in **Microsoft Sentinel**
+- You want a **zero-maintenance** managed solution
+- You need **rich schema** with 200+ typed columns and ASIM field alignment
+- You need **multi-stream / multi-partition** support with managed cursors
+
+### When to use the Azure Function
+
+- You need OCI logs in **Azure Event Hub** (for Splunk, Databricks, custom pipelines)
+- You need **both** Event Hub and Sentinel simultaneously
+- You need **custom enrichment** logic (CEF mapping, field transforms, filtering)
+- You need to send to **non-Sentinel targets** (Azure Monitor, custom APIs)
+- You're ingesting from a source that the CCF connector doesn't cover
+
+## CCF Connector (Recommended for Sentinel)
+
+The official **Oracle Cloud Infrastructure** solution in Microsoft Sentinel Content Hub uses the [Codeless Connector Framework (CCF)](https://learn.microsoft.com/en-us/azure/sentinel/create-codeless-connector) — a fully SaaS poller built into the Sentinel platform with native OCI API signing support.
+
+### Architecture
+
+```
+OCI Streaming REST API
+  → Sentinel CCF Poller (kind: "OCI", 1 QPS, 5-min query window)
+  → Data Collection Rule (KQL transform: 150+ field mappings)
+  → OCI_LogsV2_CL table (200+ typed columns)
+```
+
+### Quick Setup
+
+1. **OCI side**: Create a Stream/Stream Pool + Service Connector Hub routing logs to the stream
+2. **Azure side**: Sentinel → Content Hub → search "Oracle Cloud Infrastructure" → Install
+3. **Connect**: Sentinel → Data Connectors → "Oracle Cloud Infrastructure (via Codeless Connector Framework)" → Open Connector Page → provide OCI credentials (Stream OCID, endpoint, PEM key, fingerprint, tenant/user OCIDs)
+
+For detailed steps, see:
+- [Oracle A-Team blog: Integrate OCI Streaming with Microsoft Sentinel](https://www.ateam-oracle.com/integrate-oci-streaming-with-microsoft-sentinel-new-preview-module)
+- [dbi-services walkthrough](https://www.dbi-services.com/blog/sending-oci-logs-to-microsoft-azure-sentinel-with-oci-streams/)
+
+### CCF Connector Source
+
+The connector definition, DCR, table schema, and ARM template are maintained in the Azure-Sentinel repo:
+- [`Solutions/Oracle Cloud Infrastructure/Data Connectors/Oracle_Cloud_Infrastructure_CCP/`](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Oracle%20Cloud%20Infrastructure/Data%20Connectors/Oracle_Cloud_Infrastructure_CCP)
+
+| File | Purpose |
+|------|---------|
+| `OCI_DataConnector_DataConnectorDefinition.json` | Connector UI definition |
+| `OCI_DataConnector_PollingConfig.json` | OCI Streaming polling rules |
+| `OCI_DataConnector_Table.json` | `OCI_LogsV2_CL` schema (200+ columns) |
+| `OCI_DataConnector_DCR.json` | Data Collection Rule with KQL transforms |
+| `azuredeploy_OCI_DataConnector_poller_connector.json` | Full ARM deployment template |
+
+### Version History
+
+| Version | Date | Change |
+|---------|------|--------|
+| 3.0.9 | Feb 2026 | Added group cursor capability |
+| 3.0.6 | Dec 2025 | Multiple streams and partitions |
+| 3.0.3 | Aug 2025 | CCF connector GA |
+| 3.0.2 | Jul 2025 | CCF connector introduced (preview) |
+
+> **Note**: The older `OCI_logs_API_FunctionApp` connector in Content Hub is **deprecated**. It used an Azure Function similar to this project's approach and had [known duplicate ingestion issues](https://github.com/Azure/Azure-Sentinel/issues/10863). Use the CCF connector instead.
+
+---
+
+## Azure Function (Event Hub + Custom Targets)
+
+The Azure Function approach is for scenarios where CCF doesn't fit — primarily **Event Hub** targets and **custom enrichment**.
+
+### Architecture
 
 ```
 OCI Streaming (Kafka-compatible)
-  → Azure Function (Timer trigger + poll OCI Stream)
-  → Enrichment (cloudProvider: OCI tag injection)
-  → Azure Event Hub (for downstream pipelines)
-  → Azure Sentinel / Log Analytics (for SIEM correlation)
+  → Azure Function (Timer trigger, polls every minute)
+  → Enrichment (cloudProvider: OCI tag injection, customizable)
+  → Azure Event Hub (for downstream pipelines)    ← TARGET_MODE=eventhub
+  → Azure Sentinel / Log Analytics Data Collector  ← TARGET_MODE=sentinel
+  → Both simultaneously                           ← TARGET_MODE=both
 ```
 
-### Target Modes
-
-| Mode | Description |
-|------|-------------|
-| `eventhub` | Forward logs to Azure Event Hub only |
-| `sentinel` | Forward logs to Azure Sentinel (Log Analytics Data Collector API) |
-| `both` | Forward to both Event Hub and Sentinel simultaneously |
-
-## Repository Layout
+### Repository Layout
 
 ```
 ├── function/OCIStreamingToAzure/
@@ -42,11 +118,13 @@ OCI Streaming (Kafka-compatible)
 │   └── test_oci_credentials.py     # Validate OCI API credentials
 ├── deploy/
 │   └── azuredeploy.json            # Azure portal ARM template (one-click deployment)
+├── docs/
+│   └── CCF_VS_FUNCTION.md          # Detailed comparison guide
 ├── .env.example                    # Configuration template (copy to .env.local)
 └── LICENSE.txt                     # UPL v1.0
 ```
 
-## Prerequisites
+### Prerequisites
 
 | Tool | Version | Purpose |
 |------|---------|---------|
@@ -67,9 +145,9 @@ OCI Streaming (Kafka-compatible)
 - For Sentinel target: Log Analytics workspace ID and shared key
 - Authenticated via `az login`
 
-## Quick Start
+### Quick Start
 
-### 1. Clone and configure
+#### 1. Clone and configure
 
 ```bash
 git clone <this-repo>
@@ -79,33 +157,31 @@ cp .env.example .env.local
 bash scripts/setup_oci_to_azure.sh
 ```
 
-### 2. Validate OCI credentials
+#### 2. Validate OCI credentials
 
 ```bash
 python scripts/test_oci_credentials.py
 ```
 
-### 3. Deploy the Azure Function
+#### 3. Deploy the Azure Function
 
 ```bash
 bash scripts/deploy_function.sh
 ```
 
-### 4. Monitor
+#### 4. Monitor
 
 ```bash
 az functionapp log tail --name <your-function-app> --resource-group <your-rg>
 ```
 
-## One-Click Azure Deployment
+### One-Click Azure Deployment
 
 Use the ARM template in `deploy/azuredeploy.json` for portal-based deployment:
 
 1. Upload `oci2azurelogs-function.zip` to a publicly accessible location (or use a SAS URL)
 2. Deploy via Azure Portal → Custom Deployment → Load template
 3. Fill in the OCI Streaming and Azure target parameters
-
-## Architecture
 
 ### Polling Strategy
 
@@ -115,15 +191,14 @@ The function uses a **timer trigger** (default: every minute) because OCI Stream
 - **Subsequent runs**: `AFTER_OFFSET` cursor (resume from last processed offset)
 - **Offset persistence**: In-memory between warm invocations; resets on cold start (bounded by OCI stream retention period)
 
-### Sentinel Integration
-
-The Sentinel target uses the [Log Analytics Data Collector API](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/data-collector-api) with HMAC-SHA256 signed requests. Records appear in the custom log table `OCILogs_CL` (or your configured `AZURE_LOG_TYPE` + `_CL` suffix).
-
 ### Enrichment
 
-Each OCI log record is enriched with `"cloudProvider": "OCI"` to enable cross-cloud correlation in Sentinel analytics rules. The `_enrich()` function in `__init__.py` can be customized for additional field mapping.
+Each OCI log record is enriched with `"cloudProvider": "OCI"` to enable cross-cloud correlation. The `_enrich()` function in `__init__.py` can be customized for:
+- Mapping OCI fields to Azure Common Event Format (CEF)
+- Adding custom tags for Sentinel analytics rules
+- Filtering or transforming specific log types
 
-## Environment Variables
+### Environment Variables
 
 | Variable | Required | Description |
 |----------|----------|-------------|
@@ -146,6 +221,7 @@ Each OCI log record is enriched with `"cloudProvider": "OCI"` to enable cross-cl
 ## Related Projects
 
 - [azurelogs2oci](https://github.com/example/azurelogs2oci) — The reverse direction: Azure Event Hub → OCI Streaming → OCI Log Analytics
+- [Azure-Sentinel OCI Solution](https://github.com/Azure/Azure-Sentinel/tree/master/Solutions/Oracle%20Cloud%20Infrastructure) — Official Microsoft Sentinel OCI connector (CCF + deprecated Function)
 
 ## License
 
