@@ -51,11 +51,35 @@ _enrich() function                        ← Fully customizable
   │  • Custom field mapping, filtering, CEF
   │
   ├──▶ Azure Event Hub                   ← TARGET_MODE=eventhub
-  │      └── Downstream: Splunk, Databricks, custom consumers
+  │      │
+  │      ├──▶ [Optional] eventhub_to_sentinel.py ──▶ Sentinel (OCILogs_CL)
+  │      │    (one-shot drain or continuous consumer)
+  │      │
+  │      └──▶ Downstream: Splunk, Databricks, ADLS, custom consumers
   │
-  └──▶ Sentinel Data Collector API        ← TARGET_MODE=sentinel
-         └── OCILogs_CL (raw JSON)
+  ├──▶ Sentinel Data Collector API        ← TARGET_MODE=sentinel
+  │      └── OCILogs_CL (enriched JSON)
+  │
+  └──▶ Both Event Hub + Sentinel          ← TARGET_MODE=both
 ```
+
+### Event Hub → Sentinel Forwarding (Optional Step)
+
+When using `TARGET_MODE=eventhub`, you can add Sentinel as a second hop:
+
+```
+OCI Stream ──▶ Azure Function ──▶ Event Hub ──┬──▶ eventhub_to_sentinel.py ──▶ Sentinel
+                                              │
+                                              └──▶ Splunk / Databricks / ADLS
+```
+
+This decouples OCI ingestion from Sentinel delivery — Event Hub acts as a durable
+buffer, and the Sentinel forwarding script can run independently (one-shot or continuous).
+
+Three options for the Sentinel step:
+- **Script**: `python scripts/eventhub_to_sentinel.py` (automated, supports drain/continuous)
+- **Manual**: `curl` with HMAC-SHA256 signing (see README for full command)
+- **Built-in**: Set `TARGET_MODE=both` to skip Event Hub forwarding entirely
 
 ## Decision Matrix
 
@@ -76,15 +100,30 @@ _enrich() function                        ← Fully customizable
 
 ## When to Combine Both
 
-You can run **both** approaches simultaneously from the same OCI Stream (OCI Streaming supports multiple consumers). A common pattern:
+You can run **both** approaches simultaneously from the same OCI Stream (OCI Streaming supports multiple consumers). Common patterns:
 
+### Pattern 1: CCF for Sentinel + Function for Event Hub
 ```
-OCI Stream ──┬──▶ CCF Connector  ──▶ Sentinel (OCI_LogsV2_CL, rich schema)
+OCI Stream ──┬──▶ CCF Connector  ──▶ Sentinel (OCI_LogsV2_CL, 200+ typed columns)
              │
              └──▶ Azure Function ──▶ Event Hub ──▶ Splunk / Databricks / ADLS
 ```
 
-This gives you the best of both worlds: Sentinel gets the rich typed schema with ASIM alignment, while Event Hub receives the raw/enriched logs for your data platform.
+### Pattern 2: Function → Event Hub → fan-out to Sentinel + downstream
+```
+OCI Stream ──▶ Azure Function ──▶ Event Hub ──┬──▶ eventhub_to_sentinel.py ──▶ Sentinel
+                                              │                                (OCILogs_CL)
+                                              ├──▶ Splunk HEC
+                                              └──▶ ADLS / Databricks
+```
+
+### Pattern 3: Function directly to both (simplest)
+```
+OCI Stream ──▶ Azure Function (TARGET_MODE=both) ──┬──▶ Event Hub
+                                                    └──▶ Sentinel (OCILogs_CL)
+```
+
+Pattern 1 gives Sentinel the richest schema (ASIM-aligned). Pattern 2 uses Event Hub as a durable buffer with independent consumers. Pattern 3 is the simplest but couples both targets.
 
 ## CCF Setup (Quick Reference)
 
