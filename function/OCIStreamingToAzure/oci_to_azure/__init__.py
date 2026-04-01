@@ -9,7 +9,10 @@ import textwrap
 from base64 import b64decode, b64encode
 from typing import Dict, List, Optional, Tuple
 
-import azure.functions as func
+try:
+    import azure.functions as func
+except ImportError:
+    func = None  # Allow importing module outside Azure Functions runtime
 
 # OCI SDK
 try:
@@ -351,12 +354,12 @@ def validate_env() -> Dict[str, str]:
 
 # ── Main entry point ─────────────────────────────────────────
 
-def main(timer: func.TimerRequest) -> None:
+def main(timer) -> None:
     """Timer-triggered function: poll OCI Streaming and forward to Azure."""
     global _last_offset
 
     utc_now = datetime.datetime.utcnow().isoformat()
-    if timer.past_due:
+    if timer and hasattr(timer, "past_due") and timer.past_due:
         logging.warning(f"Timer is past due at {utc_now}")
 
     logging.info(f"OCI→Azure function triggered at {utc_now}")
